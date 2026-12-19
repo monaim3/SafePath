@@ -5,6 +5,7 @@
 import { demoArea, demoCityTimeProfile, demoMapCells, demoTopAreas } from "@/lib/safety/demo-data";
 import type { AreaDetail, AreaNews, AreaVideo, CellSummary, MapCellsQuery, Period, StreetDay, UploadTicket } from "@/lib/safety/types";
 import type { ReportInput } from "@/lib/validation/report";
+import { nearestLocal, searchLocal } from "@/lib/places-local";
 import { withTimeout } from "./timeout";
 
 /** Django API base, e.g. http://localhost:8000. Unset = demo mode: synthetic data, nothing leaves the browser. */
@@ -219,8 +220,33 @@ interface PhotonFeature {
   };
 }
 
-/** Reverse geocode (Photon): a short human-readable name for a point, or null. */
+/** Photon is a free demo server that sometimes hangs: don't keep someone waiting on it. */
+const PHOTON_TIMEOUT_MS = 6_000;
+/** After Photon fails, leave it alone for a while: no 6 s wait on every lookup while it's down. */
+const PHOTON_PAUSE_MS = 2 * 60_000;
+let photonDownUntil = 0;
+
+/**
+ * A short human-readable name for a point, or null: Photon (exact, follows the street line),
+ * else the place list on the device (offline, or Photon down).
+ */
 export async function reversePlace(
+  center: [number, number],
+  signal?: AbortSignal,
+): Promise<{ name: string; context: string } | null> {
+  if (Date.now() >= photonDownUntil) {
+    try {
+      return await reversePhoton(center, signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      photonDownUntil = Date.now() + PHOTON_PAUSE_MS;
+    }
+  }
+  const bangla = typeof document !== "undefined" && document.documentElement.lang === "bn";
+  return nearestLocal(center, bangla).catch(() => null);
+}
+
+async function reversePhoton(
   [lng, lat]: [number, number],
   signal?: AbortSignal,
 ): Promise<{ name: string; context: string } | null> {
@@ -228,8 +254,8 @@ export async function reversePlace(
   url.searchParams.set("lon", String(lng));
   url.searchParams.set("lat", String(lat));
   url.searchParams.set("limit", "1");
-  const res = await fetch(url, { signal: withTimeout(signal) });
-  if (!res.ok) return null;
+  const res = await fetch(url, { signal: withTimeout(signal, PHOTON_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`Reverse lookup failed (${res.status})`);
   const data = (await res.json()) as { features: PhotonFeature[] };
   const p = data.features[0]?.properties;
   if (!p) return null;
@@ -242,25 +268,61 @@ export async function reversePlace(
   return { name, context };
 }
 
+const MAX_RESULTS = 6;
+
 /**
- * Free OSM geocoder (Photon), limited to Bangladesh. The box around the country also covers parts of
- * India and Myanmar, so results are filtered by country code too. Swap for self-hosted Photon in prod.
+ * Place search: Greater Dhaka's own place list first (on the device, works offline), then Photon
+ * for what the list doesn't have (other towns, a shop). Fails only when both do.
  */
 export async function searchPlaces(q: string, signal?: AbortSignal): Promise<PlaceResult[]> {
+  const found = await searchLocal(q, MAX_RESULTS).catch(() => null);
+  const local = found?.places ?? null;
+  if (found && found.exact && (found.places.length >= 3 || q.trim().length < 3)) return found.places;
+  if (local && Date.now() < photonDownUntil) return local;
+  let remote: PlaceResult[];
+  try {
+    remote = await searchPhoton(q, signal);
+  } catch (err) {
+    if (!signal?.aborted) photonDownUntil = Date.now() + PHOTON_PAUSE_MS;
+    if (local) return local; // the list answered; Photon being down isn't worth an error
+    throw err;
+  }
+  // Photon first when the list only matched part of the query: it may know the whole of it.
+  const [first, second] = found?.exact === false ? [remote, local ?? []] : [local ?? [], remote];
+  const merged: PlaceResult[] = [];
+  for (const r of [...first, ...second]) {
+    if (merged.length === MAX_RESULTS) break;
+    const dup = merged.some((m) => m.name === r.name && metresApart(m.center, r.center) < 400);
+    if (!dup) merged.push(r);
+  }
+  return merged;
+}
+
+function metresApart([lng1, lat1]: [number, number], [lng2, lat2]: [number, number]): number {
+  const dy = (lat1 - lat2) * 111_000;
+  const dx = (lng1 - lng2) * 111_000 * Math.cos((lat1 * Math.PI) / 180);
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * Free OSM geocoder (Photon), limited to Bangladesh. The box around the country also covers parts of
+ * India and Myanmar, so results are filtered by country code too.
+ */
+async function searchPhoton(q: string, signal?: AbortSignal): Promise<PlaceResult[]> {
   const url = new URL("https://photon.komoot.io/api/");
   url.searchParams.set("q", q);
   url.searchParams.set("limit", "12"); // some get dropped below
   url.searchParams.set("bbox", "88.0,20.5,92.7,26.7");
   url.searchParams.set("lat", "23.7808");
   url.searchParams.set("lon", "90.4093");
-  const res = await fetch(url, { signal: withTimeout(signal) });
+  const res = await fetch(url, { signal: withTimeout(signal, PHOTON_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`Search failed (${res.status})`);
   const data = (await res.json()) as { features: PhotonFeature[] };
   return data.features
     .filter((f) => f.properties.name && (f.properties.countrycode ?? "BD") === "BD")
-    .slice(0, 6)
+    .slice(0, MAX_RESULTS)
     .map((f, i) => ({
-      id: `${f.properties.osm_id}-${i}`,
+      id: `p${f.properties.osm_id}-${i}`,
       name: f.properties.name ?? "",
       context: [f.properties.locality ?? f.properties.district, f.properties.city]
         .filter(Boolean)

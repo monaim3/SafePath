@@ -24,6 +24,6 @@ Open http://localhost:3000 — redirects to `/bn` (Bangla-first). English at `/e
 ## Free services used
 
 - Map tiles: [OpenFreeMap](https://openfreemap.org) (no key)
-- Search: [Photon](https://photon.komoot.io) public API — swap to self-hosted Photon in production
+- Search: Greater Dhaka place list from OpenStreetMap in `public/data/places-dhaka.json` (works offline; rebuild with `scripts/build-places.py`), with the [Photon](https://photon.komoot.io) public API for anything the list doesn't have
 - Hex grid: [H3](https://h3geo.org), resolutions 8–10 by zoom
 - Icons: [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) 3D (MIT, licence in `public/icons/`) and [Lucide](https://lucide.dev) (ISC)

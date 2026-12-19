@@ -83,6 +83,7 @@ export function LocationPicker({
     queryFn: ({ signal }) => reversePlace(center!, signal),
     enabled: center !== null,
     staleTime: 10 * 60_000,
+    networkMode: "offlineFirst", // the saved place list can name the pin offline
   });
 
   const centerCell = center ? latLngToCell(center[1], center[0], REPORT_RES) : null;

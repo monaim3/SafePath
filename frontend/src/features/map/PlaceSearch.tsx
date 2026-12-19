@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, MapPin, RotateCw, Search, WifiOff, X } from "lucide-react";
 import { searchPlaces, type PlaceResult } from "@/lib/api/safety";
+import { loadPlaces } from "@/lib/places-local";
 import { cn } from "@/components/ui/cn";
 
 export function PlaceSearch({
@@ -41,9 +42,11 @@ export function PlaceSearch({
     queryFn: ({ signal }) => searchPlaces(query, signal),
     enabled: open && query.length >= 2,
     staleTime: 5 * 60_000,
-    // Someone is waiting on the dropdown: a few quick retries (1 s, 2 s, 4 s) cover a patchy signal,
-    // then say it failed rather than spin for long.
-    retry: 3,
+    // The place list on the device answers most searches; an error means it couldn't load and
+    // Photon failed too. One retry covers a patchy signal without hammering Photon (it throttles).
+    retry: 1,
+    // Run even with no connection: the saved place list answers offline.
+    networkMode: "offlineFirst",
   });
 
   const searching = open && query.length >= 2;
@@ -70,7 +73,10 @@ export function PlaceSearch({
             setText(e.target.value);
             setOpen(true);
           }}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            setOpen(true);
+            void loadPlaces().catch(() => undefined); // download the place list while they type
+          }}
           onKeyDown={(e) => {
             if (e.key === "Escape") setOpen(false);
             if (e.key === "Enter" && results[0]) {
